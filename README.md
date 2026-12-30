@@ -36,52 +36,67 @@ Documenting lab work based on idea proposed by Chris Coveyduck.
 
 - Setup local sync between IoT Edge module mount and CloudIngest volume, or mount AACS PVC inside IoT Edge Storage container
 
-## Setup 
+## Setup notes
 
-## Scratchpad
+### 1. Connect cluster to Azure Arc and install extensions
 
+```bash
+export CLUSTER_NAME="k3s"
+export RESOURCE_GROUP="<resource-group>"
+export LOCATION="northeurope"
+export SUBSCRIPTION_ID="<subscription-id>"
+export STORAGE_ACCOUNT_NAME="<storage-account-name>"
+
+az connectedk8s connect \
+  --name "$CLUSTER_NAME" \
+  --resource-group "$RESOURCE_GROUP" \
+  --location "$LOCATION"
+
+az k8s-extension create \
+  --cluster-name "$CLUSTER_NAME" \
+  --name "k3s-certmgr" \
+  --resource-group "$RESOURCE_GROUP" \
+  --cluster-type connectedClusters \
+  --extension-type microsoft.iotoperations.platform \
+  --scope cluster \
+  --release-namespace cert-manager \
+  --release-train preview
+
+az k8s-extension create \
+  --resource-group "$RESOURCE_GROUP" \
+  --cluster-name "$CLUSTER_NAME" \
+  --cluster-type connectedClusters \
+  --name azure-arc-containerstorage \
+  --extension-type microsoft.arc.containerstorage
 ```
- az connectedk8s connect --name "k3s" --resource-group "VS-GBB-ER-LAB-NE" --location "northeurope" --correlation-id "c18ab9d0-685e-48e7-ab55-12588447b0ed" --tags "Datacent
-er City StateOrDistrict CountryOrRegion"
 
+### 2. Grant Storage Blob Data Owner to the extension managed identity
 
+```bash
+export EXTENSION_TYPE="microsoft.arc.containerstorage"
+PRINCIPAL_ID=$(az k8s-extension list \
+  --cluster-name "$CLUSTER_NAME" \
+  --resource-group "$RESOURCE_GROUP" \
+  --cluster-type connectedClusters \
+  | jq --arg extType "$EXTENSION_TYPE" 'map(select(.extensionType == $extType)) | .[] | .identity.principalId' -r)
 
-az k8s-extension create --cluster-name "k3s" --name "k3s-certmgr" --resource-group "VS-GBB-ER-LAB-NE" --cluster-type connectedClusters --extension-type microsoft.iotoperations.platform --scope cluster --release-namespace cert-manager --release-train preview
+az role assignment create \
+  --assignee "$PRINCIPAL_ID" \
+  --role "Storage Blob Data Owner" \
+  --scope "/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/$STORAGE_ACCOUNT_NAME"
+```
 
+### 3. Example PVC and IngestSubvolume manifests
 
+`cloudIngestPVC.yaml`:
 
-az k8s-extension create --resource-group "VS-GBB-ER-LAB-NE" --cluster-name "k3s" --cluster-type connectedClusters --name azure-arc-containerstorage --extension-type microsoft.arc.containerstorage
-
-
-
-
-
-export CLUSTER_NAME=k3s
-export RESOURCE_GROUP=VS-GBB-ER-LAB-NE
-export EXTENSION_TYPE=${1:-"microsoft.arc.containerstorage"}
-az k8s-extension list --cluster-name ${CLUSTER_NAME} --resource-group ${RESOURCE_GROUP} --cluster-type connectedClusters | jq --arg extType ${EXTENSION_TYPE} 'map(select(.extensionType == $extType)) | .[] | .identity.principalId' -r
-
-7f19265c-ffe6-4f52-a3b3-709459765624
-
-STORAGE_ACCOUNT_NAME=cloudbackupk3s
-RESOURCE_GROUP=VS-GBB-ER-LAB-NE
-
-
-PRINCIPAL_ID=7f19265c-ffe6-4f52-a3b3-709459765624
-SUBSCRIPTION_ID=d7530696-27ed-4771-9043-9b3a68941716
-
-
-az role assignment create --assignee $PRINCIPAL_ID --role "Storage Blob Data Owner" --scope /subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/$STORAGE_ACCOUNT_NAME
-
-cloudIngestPVC.yaml
-
-
+```yaml
 kind: PersistentVolumeClaim
 apiVersion: v1
 metadata:
   ### Create a name for your PVC ###
   name: cloudingest
-  ### Use a namespace that matched your intended consuming pod, or "default" ###
+  ### Use a namespace that matches your intended consuming pod, or "default" ###
   namespace: default
 spec:
   accessModes:
@@ -90,15 +105,11 @@ spec:
     requests:
       storage: 2Gi
   storageClassName: cloud-backed-sc
+```
 
+`ingestSubvolume.yaml`:
 
-
-
-no external storage
-
-
-
-
+```yaml
 apiVersion: "arccontainerstorage.azure.net/v1"
 kind: IngestSubvolume
 metadata:
@@ -108,7 +119,7 @@ spec:
   path: ingestSubDir # Don't use a preceding slash
   authentication:
     authType: MANAGED_IDENTITY
-  storageAccountEndpoint: "https://cloudbackupk3s.blob.core.windows.net/"
+  storageAccountEndpoint: "https://<storage-account-name>.blob.core.windows.net/"
   containerName: backup
   ingest:
     order: newest-first
